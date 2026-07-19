@@ -1,0 +1,60 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Order Status — Zainrsh Accessories</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Playfair+Display:wght@500;600;700&family=Jost:wght@400;500;600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+
+<header class="site-header">
+  <div class="header-inner">
+    <a href="index.html" class="brand">Zain<span>rsh</span></a>
+    <div></div>
+    <div></div>
+  </div>
+</header>
+
+<main class="checkout-status wrap" id="status-content">
+  <!-- Filled by script below -->
+</main>
+
+<script>
+  const params = new URLSearchParams(window.location.search);
+  const status = params.get("status");
+  const orderId = params.get("order");
+  const el = document.getElementById("status-content");
+
+  if (status === "failed") {
+    el.innerHTML = `
+      <div class="eyebrow" style="color:#8C3B4A;">Payment failed</div>
+      <h1>Something didn't go through</h1>
+      <p style="max-width:420px; margin: 0 auto 28px; color: rgba(26,20,17,0.65);">
+        Your payment could not be confirmed. No amount has been charged if the payment didn't complete —
+        please check your bank app, and try again.
+      </p>
+      <a href="checkout.html" class="btn-primary">Try again</a>
+    `;
+  } else if (orderId) {
+    el.innerHTML = `
+      <div class="eyebrow" style="color:#1F3D2E;">Order confirmed</div>
+      <h1>Thank you for your order</h1>
+      <p style="max-width:420px; margin: 0 auto 12px; color: rgba(26,20,17,0.65);">
+        We've received your payment and will get your order packed and shipped shortly.
+      </p>
+      <p style="font-size:0.85rem; color: rgba(26,20,17,0.5); margin-bottom:28px;">Order reference: ${orderId}</p>
+      <a href="index.html" class="btn-primary">Continue shopping</a>
+    `;
+  } else {
+    el.innerHTML = `
+      <h1>No order found</h1>
+      <p style="margin-bottom:28px; color: rgba(26,20,17,0.65);">This page is meant to be reached after checkout.</p>
+      <a href="index.html" class="btn-primary">Back to shop</a>
+    `;
+  }
+</script>
+</body>
+</html>
