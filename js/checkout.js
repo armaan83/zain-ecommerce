@@ -1,10 +1,15 @@
 // Checkout flow:
-// 1. Render order summary from cart
+// 1. Render order summary from cart (recalculates if COD fee applies)
 // 2. Validate form
-// 3. POST to Apps Script backend -> creates a Razorpay Order, returns order_id
-// 4. Open Razorpay Checkout with that order_id
-// 5. On payment success, POST payment details to Apps Script backend -> verifies signature, logs order
-// 6. Redirect to success.html
+// 3a. Online: POST to Apps Script -> creates PhonePe order -> redirect to PhonePe's hosted page
+// 3b. COD:    POST to Apps Script -> logs order directly as COD_PENDING -> go straight to success.html
+
+const COD_FEE = 49;
+
+function selectedPaymentMethod() {
+  const checked = document.querySelector('input[name="paymentMethod"]:checked');
+  return checked ? checked.value : "online";
+}
 
 function renderOrderSummary() {
   const items = cartLineItems();
@@ -21,7 +26,9 @@ function renderOrderSummary() {
 
   const subtotal = cartSubtotal();
   const shipping = subtotal >= 799 ? 0 : 59;
-  const total = subtotal + shipping;
+  const isCod = selectedPaymentMethod() === "cod";
+  const codFee = isCod ? COD_FEE : 0;
+  const total = subtotal + shipping + codFee;
 
   container.innerHTML = `
     ${items.map(({ product, qty, lineTotal }) => `
@@ -34,6 +41,11 @@ function renderOrderSummary() {
       <span>Shipping</span>
       <span>${shipping === 0 ? "Free" : "₹" + shipping}</span>
     </div>
+    ${isCod ? `
+    <div class="order-row">
+      <span>Cash on Delivery fee</span>
+      <span>₹${COD_FEE}</span>
+    </div>` : ""}
     <div class="order-row total">
       <span>Total</span>
       <span>₹${total}</span>
@@ -42,6 +54,15 @@ function renderOrderSummary() {
 
   // stash total on the form for use during submit
   document.getElementById("checkout-form").dataset.total = total;
+
+  if (payBtn) {
+    payBtn.textContent = isCod ? "Place order" : "Pay now";
+  }
+
+  const upiNote = document.getElementById("upi-note");
+  if (upiNote) {
+    upiNote.style.display = isCod ? "none" : "block";
+  }
 }
 
 function validateForm(form) {
@@ -57,13 +78,14 @@ function validateForm(form) {
   return valid;
 }
 
-async function startPayment(customer, total) {
+async function startOnlinePayment(customer, total) {
   const payBtn = document.getElementById("pay-btn");
   payBtn.disabled = true;
-  payBtn.textContent = "Processing…";
+  payBtn.textContent = "Redirecting to PhonePe…";
 
   try {
-    // Step 1: ask backend to create a Razorpay order
+    // Ask the backend to create a PhonePe order. The backend logs the order (as Pending)
+    // and returns a redirectUrl — PhonePe's own hosted checkout page.
     const createRes = await fetch(CONFIG.APPS_SCRIPT_URL, {
       method: "POST",
       body: JSON.stringify({
@@ -77,59 +99,17 @@ async function startPayment(customer, total) {
     });
     const orderData = await createRes.json();
 
-    if (!orderData.success) {
+    if (!orderData.success || !orderData.redirectUrl) {
       throw new Error(orderData.error || "Could not create order");
     }
 
-    // Step 2: open Razorpay Checkout
-    const options = {
-      key: CONFIG.RAZORPAY_KEY_ID,
-      amount: orderData.amount, // paise
-      currency: "INR",
-      name: CONFIG.STORE_NAME,
-      description: "Order payment",
-      order_id: orderData.orderId,
-      prefill: {
-        name: customer.name,
-        email: customer.email,
-        contact: customer.phone
-      },
-      theme: { color: "#1F3D2E" },
-      handler: async function (response) {
-        // Step 3: verify payment on the backend
-        const verifyRes = await fetch(CONFIG.APPS_SCRIPT_URL, {
-          method: "POST",
-          body: JSON.stringify({
-            action: "verifyPayment",
-            razorpay_payment_id: response.razorpay_payment_id,
-            razorpay_order_id: response.razorpay_order_id,
-            razorpay_signature: response.razorpay_signature,
-            customer,
-            items: cartLineItems().map(({ product, qty }) => ({
-              id: product.id, name: product.name, price: product.price, qty
-            })),
-            total
-          })
-        });
-        const verifyData = await verifyRes.json();
+    // Cart is cleared once payment is CONFIRMED on success.html, not here —
+    // the customer might still cancel/fail on PhonePe's page.
+    localStorage.setItem("zainrsh_pending_order", orderData.merchantOrderId);
 
-        if (verifyData.success) {
-          localStorage.removeItem(CART_KEY);
-          window.location.href = "success.html?order=" + encodeURIComponent(response.razorpay_order_id);
-        } else {
-          window.location.href = "success.html?status=failed";
-        }
-      },
-      modal: {
-        ondismiss: function () {
-          payBtn.disabled = false;
-          payBtn.textContent = "Pay now";
-        }
-      }
-    };
-
-    const rzp = new Razorpay(options);
-    rzp.open();
+    // Full-page redirect to PhonePe's hosted checkout — this is how Standard Checkout works,
+    // there's no in-page modal to open.
+    window.location.href = orderData.redirectUrl;
   } catch (err) {
     console.error(err);
     alert("Something went wrong starting payment. Please try again, or check that the store's payment backend is configured correctly.");
@@ -138,8 +118,46 @@ async function startPayment(customer, total) {
   }
 }
 
+async function placeCodOrder(customer, total) {
+  const payBtn = document.getElementById("pay-btn");
+  payBtn.disabled = true;
+  payBtn.textContent = "Placing order…";
+
+  try {
+    const res = await fetch(CONFIG.APPS_SCRIPT_URL, {
+      method: "POST",
+      body: JSON.stringify({
+        action: "createCodOrder",
+        customer,
+        items: cartLineItems().map(({ product, qty }) => ({
+          id: product.id, name: product.name, price: product.price, qty
+        })),
+        total
+      })
+    });
+    const data = await res.json();
+
+    if (!data.success) {
+      throw new Error(data.error || "Could not place order");
+    }
+
+    localStorage.removeItem(CART_KEY);
+    // COD orders are confirmed immediately — no payment gateway round-trip to wait on
+    window.location.href = "success.html?order=" + encodeURIComponent(data.merchantOrderId) + "&method=cod";
+  } catch (err) {
+    console.error(err);
+    alert("Something went wrong placing your order. Please try again, or check that the store's backend is configured correctly.");
+    payBtn.disabled = false;
+    payBtn.textContent = "Place order";
+  }
+}
+
 document.addEventListener("DOMContentLoaded", () => {
   renderOrderSummary();
+
+  document.querySelectorAll('input[name="paymentMethod"]').forEach(radio => {
+    radio.addEventListener("change", renderOrderSummary);
+  });
 
   const form = document.getElementById("checkout-form");
   form.addEventListener("submit", (e) => {
@@ -159,6 +177,11 @@ document.addEventListener("DOMContentLoaded", () => {
     };
 
     const total = Number(form.dataset.total || 0);
-    startPayment(customer, total);
+
+    if (selectedPaymentMethod() === "cod") {
+      placeCodOrder(customer, total);
+    } else {
+      startOnlinePayment(customer, total);
+    }
   });
 });
